@@ -1,0 +1,38 @@
+<Project>
+  <!-- Shared game/MelonLoader references and deploy target for every mod project (<IsMelonMod>true</IsMelonMod>) -->
+  <ItemGroup Condition="'$(IsMelonMod)' == 'true' and '$(GameDir)' != '' and Exists('$(GameDir)\Sinmai_Data\Managed\Assembly-CSharp.dll')">
+    <Reference Include="MelonLoader">
+      <HintPath>$(GameDir)\MelonLoader\net35\MelonLoader.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(GameDir)\MelonLoader\net35\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(GameDir)\Sinmai_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp-firstpass">
+      <HintPath>$(GameDir)\Sinmai_Data\Managed\Assembly-CSharp-firstpass.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AMDaemon.NET">
+      <HintPath>$(GameDir)\Sinmai_Data\Managed\AMDaemon.NET.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(GameDir)\Sinmai_Data\Managed\UnityEngine*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckGameDirForMelonMod" BeforeTargets="ResolveAssemblyReferences" Condition="'$(IsMelonMod)' == 'true'">
+    <Error Condition="'$(GameDir)' == '' or !Exists('$(GameDir)\Sinmai_Data\Managed\Assembly-CSharp.dll')"
+           Text="GameDir is not configured or does not contain Sinmai_Data\Managed\Assembly-CSharp.dll. Copy Directory.Build.user.props.example to Directory.Build.user.props and set &lt;GameDir&gt;, set the MAI_GAME_DIR environment variable, or pass -p:GameDir=&quot;C:\Path\To\Package&quot;. To run tests without game files, run: dotnet test tests\PrecisionTiming.Tests" />
+  </Target>
+
+  <Target Name="DeployModToGame" AfterTargets="Build" Condition="'$(IsMelonMod)' == 'true' and '$(DeployToGame)' == 'true' and '$(GameDir)' != '' and Exists('$(GameDir)\Mods')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameDir)\Mods" SkipUnchangedFiles="false" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(GameDir)\Mods\$(TargetFileName)" />
+  </Target>
+</Project>

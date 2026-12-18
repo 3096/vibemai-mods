@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>PrecisionTiming.Core</RootNamespace>
+    <AssemblyName>PrecisionTiming.Core</AssemblyName>
+    <Description>Pure-logic timing engines for PrecisionTiming (48 kHz answer-sound scheduler, sub-ms input timestamp tracker, and pure native x64 ring buffer callback).</Description>
+  </PropertyGroup>
+</Project>

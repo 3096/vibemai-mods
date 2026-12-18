@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- Point this to your local game Package directory (contains Sinmai.exe, Sinmai_Data\, MelonLoader\, Mods\) -->
+    <GameDir>D:\Path\To\Package</GameDir>
+    <!-- Optional: set to true to automatically copy built mod DLLs into $(GameDir)\Mods on every build -->
+    <DeployToGame>false</DeployToGame>
+  </PropertyGroup>
+</Project>
