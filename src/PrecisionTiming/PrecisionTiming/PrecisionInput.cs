@@ -36,6 +36,7 @@ namespace PrecisionTiming
 
         [ThreadStatic] static bool overrideActive;
         [ThreadStatic] static float overrideMsec;
+        static readonly InputTimestampSource[] lastHitSource = new InputTimestampSource[2];
 
         static readonly object clockGate = new object();
         static bool anchorValid;
@@ -99,9 +100,19 @@ namespace PrecisionTiming
             Reset();
         }
 
+        public static InputTimestampSource ConsumeLastHitSource(int side)
+        {
+            if (side < 0 || side > 1) return InputTimestampSource.None;
+            InputTimestampSource s = lastHitSource[side];
+            lastHitSource[side] = InputTimestampSource.None;
+            return s;
+        }
+
         public static void Reset()
         {
             tracker.Reset();
+            lastHitSource[0] = InputTimestampSource.None;
+            lastHitSource[1] = InputTimestampSource.None;
             lock (clockGate)
             {
                 anchorValid = false;
@@ -224,6 +235,7 @@ namespace PrecisionTiming
 
         public static void UpdateTimerPost()
         {
+            PrecisionTimingMod.OnBeforeUpdateTimerAnchor();
             try
             {
                 bool playing = notesIsPlayingField != null && (bool)notesIsPlayingField.GetValue(null);
@@ -310,6 +322,7 @@ namespace PrecisionTiming
                 int side = (int)noteMonitorIndexField.GetValue(__instance);
                 int btn = (int)noteButtonIdProp.GetValue(__instance, null);
                 if (side < 0 || side > 1 || btn < 0 || btn >= 8) return;
+                lastHitSource[side] = InputTimestampSource.None;
 
                 bool btnDown = InputManager.InGameButtonDown(side, (InputManager.ButtonSetting)btn);
                 bool touchADown = InputManager.InGameTouchPanelAreaDown(side, (InputManager.ButtonSetting)btn);
@@ -323,6 +336,7 @@ namespace PrecisionTiming
                     {
                         overrideMsec = eff;
                         overrideActive = true;
+                        lastHitSource[side] = src;
                     }
                 }
             }
@@ -342,6 +356,7 @@ namespace PrecisionTiming
                 int side = (int)noteMonitorIndexField.GetValue(__instance);
                 int btn = (int)noteButtonIdProp.GetValue(__instance, null);
                 if (side < 0 || side > 1) return;
+                lastHitSource[side] = InputTimestampSource.None;
 
                 TouchSensorType sensorType = (TouchSensorType)touchNoteAreaField.GetValue(__instance);
                 int area = -1;
@@ -362,6 +377,7 @@ namespace PrecisionTiming
                     {
                         overrideMsec = eff;
                         overrideActive = true;
+                        lastHitSource[side] = src;
                     }
                 }
             }

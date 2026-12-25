@@ -27,11 +27,37 @@ namespace PrecisionTiming.Core
         public const float StockAnswerLeadMs = 33.0f;
         public const int MaxVoices = 8;
 
+        // Exact internal ACB/ACF gain of SE_GAME_ANSWER (CueId 88) in Mai2Cue.acb + Mai2.acf:
+        //   Category "SE" (0x0047 = 0.71) * Sequence[40] (0x0062 = 0.98) * Track[50] (0x00EC = 2.36) = 1.642088.
+        // CriAtomExOutputAnalyzer taps the raw decoded voice PCM (peak ~1.0) prior to these
+        // multipliers. In stock Sinmai, default Guide Sound Volume 6 (0.6) plays at
+        // 0.6 * 1.642088 = 0.985 (~0 dBFS), while Volume 7..10 boosts up to 1.642x (+4.31 dB).
+        public const float NativeSeCategoryGain = 0.71f;
+        public const float NativeAnswerSequenceGain = 0.98f;
+        public const float NativeAnswerTrackGain = 2.36f;
+        public const float NativeAnswerCueGain = NativeSeCategoryGain * NativeAnswerSequenceGain * NativeAnswerTrackGain;
+
+        static readonly float[] HpCurveControls = new float[]
+        {
+            0.00f, 0.05f, 0.10f, 0.15f, 0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.45f, 0.50f, 1.00f
+        };
+
+        // Mai2.acf Graph[0] (Options_HeadphoneVolume_L) & Graph[1] (Options_HeadphoneVolume_R)
+        static readonly float[] HpCurveDestLeft = new float[]
+        {
+            0.0100f, 0.0200f, 0.0400f, 0.0600f, 0.0800f, 0.1139f, 0.1496f, 0.2000f, 0.2573f, 0.3200f, 0.3886f, 1.0000f
+        };
+
+        static readonly float[] HpCurveDestRight = new float[]
+        {
+            0.0100f, 0.0200f, 0.0400f, 0.0581f, 0.0756f, 0.1115f, 0.1522f, 0.2039f, 0.2635f, 0.3216f, 0.3933f, 1.0000f
+        };
+
         const double ReanchorThresholdMs = 25.0;
-        const double DeadbandMs = 0.35;
-        const int AcquireFrames = 60;
-        const double AcquireAlpha = 0.08;
-        const double TrackAlpha = 0.002;
+        const double TrackDeadbandMs = 0.25;
+        const int AcquireFrames = 45;
+        const double AcquireAlpha = 0.12;
+        const double TrackAlpha = 0.001;
 
         readonly object _sync = new object();
 
@@ -85,6 +111,16 @@ namespace PrecisionTiming.Core
             {
                 _triggerMsecs = sortedTriggerMsecs;
                 _cursor = 0;
+                _anchored = false;
+                _syncFrames = 0;
+                _lastAnchorErrorMs = 0.0;
+            }
+        }
+
+        public void ForceReanchor()
+        {
+            lock (_sync)
+            {
                 _anchored = false;
                 _syncFrames = 0;
                 _lastAnchorErrorMs = 0.0;
@@ -154,10 +190,15 @@ namespace PrecisionTiming.Core
                 }
 
                 _syncFrames++;
-                if (Math.Abs(errMs) > DeadbandMs)
+                if (_syncFrames <= AcquireFrames)
                 {
-                    double alpha = (_syncFrames <= AcquireFrames) ? AcquireAlpha : TrackAlpha;
-                    _anchorSample += errSamples * alpha;
+                    // Zero deadband during initial pre-roll acquire so _anchorSample
+                    // converges to < 0.05 ms before Note 1 arrives.
+                    _anchorSample += errSamples * AcquireAlpha;
+                }
+                else if (Math.Abs(errMs) > TrackDeadbandMs)
+                {
+                    _anchorSample += errSamples * TrackAlpha;
                 }
             }
         }
@@ -273,6 +314,58 @@ namespace PrecisionTiming.Core
             _voiceStartOffset[slot] = startOffset;
         }
 
+        // Computes the trigger shift (in ms) added to NotesReader's note.time.msec.
+        // Because VisualOffsetMs is added to UserOption.GetAdjustMSec() (and therefore
+        // baked into every note.time.msec), subtracting visualOffsetMs here keeps
+        // Answer Sound strictly locked to BGM while shifting AUD - VIS by -visualOffsetMs.
+        public static double ComputeTriggerShiftMs(double auxInBufferCompensationMs, float visualOffsetMs, float answerSoundOffsetMs)
+        {
+            return StockAnswerLeadMs - auxInBufferCompensationMs - visualOffsetMs + answerSoundOffsetMs;
+        }
+
+        public static float EvaluateStockHeadphoneAisac(float hpVolume, int side)
+        {
+            float[] dest = (side == 1) ? HpCurveDestRight : HpCurveDestLeft;
+            if (float.IsNaN(hpVolume) || hpVolume <= HpCurveControls[0]) return dest[0];
+            int last = HpCurveControls.Length - 1;
+            if (hpVolume >= HpCurveControls[last]) return dest[last];
+
+            for (int i = 0; i < last; i++)
+            {
+                float x0 = HpCurveControls[i];
+                float x1 = HpCurveControls[i + 1];
+                if (hpVolume <= x1)
+                {
+                    float t = (hpVolume - x0) / (x1 - x0);
+                    return dest[i] + (dest[i + 1] - dest[i]) * t;
+                }
+            }
+            return dest[last];
+        }
+
+        // Reproduces SoundCtrl.Play() + Mai2.acf GlobalAisac bus sends for SE_GAME_ANSWER.
+        public static void ComputeStockBusSends(
+            float masterVolume,
+            float headphoneVolume,
+            float answerVolume,
+            int side,
+            out float speakerSend,
+            out float headphoneSend)
+        {
+            if (answerVolume <= 0f || masterVolume <= 0f || float.IsNaN(answerVolume) || float.IsNaN(masterVolume))
+            {
+                speakerSend = 0f;
+                headphoneSend = 0f;
+                return;
+            }
+            float volAisac = masterVolume * answerVolume;
+            if (volAisac < 0f) volAisac = 0f;
+            else if (volAisac > 1f) volAisac = 1f;
+
+            speakerSend = volAisac;
+            headphoneSend = EvaluateStockHeadphoneAisac(headphoneVolume, side) * volAisac;
+        }
+
         // Collapses simultaneous chart timestamps (Each pairs, Star+Slide heads)
         // within epsilonMs of the previous kept timestamp into a single trigger.
         public static float[] DeduplicateSortedMsec(float[] sortedMsec, float epsilonMs)
@@ -328,6 +421,25 @@ namespace PrecisionTiming.Core
             Array.Copy(rawL, first, trimmedL, 0, len);
             Array.Copy(srcR, first, trimmedR, 0, len);
             return true;
+        }
+
+        public static float ComputeWindowRms(float[] left, float[] right, int startSample, int endSample)
+        {
+            if (left == null || left.Length == 0) return 0f;
+            float[] r = (right != null && right.Length == left.Length) ? right : left;
+            if (startSample < 0) startSample = 0;
+            if (endSample > left.Length) endSample = left.Length;
+            int count = endSample - startSample;
+            if (count <= 0) return 0f;
+
+            double sumSq = 0.0;
+            for (int i = startSample; i < endSample; i++)
+            {
+                double m = 0.5 * ((double)left[i] + (double)r[i]);
+                double e = 0.5 * ((double)left[i] * left[i] + (double)r[i] * r[i]);
+                sumSq += e > m * m ? e : m * m;
+            }
+            return (float)Math.Sqrt(sumSq / count);
         }
 
         public static void BuildFallbackClick(out float[] left, out float[] right)

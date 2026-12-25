@@ -175,6 +175,46 @@ namespace PrecisionTiming.Tests
         }
 
         [Fact]
+        public void NativeCallback_StampsHardwareTscAndConvertsToAccurateQpc()
+        {
+            var cb = GetNativeCallback();
+            using var ring = new NativeAudioRing();
+
+            Assert.False(ring.TryGetCallbackClock(out _, out _, out _, out _, out _));
+
+            var src = new float[256];
+            var dstL = new float[256];
+            var dstR = new float[256];
+            ring.WriteBlock(src, src, 256);
+
+            ulong tscBefore = NativeAudioRing.ReadCpuTsc();
+            long qpcBefore = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            InvokeNativeRead(cb, ring, dstL, dstR, 256);
+
+            long qpcAfter = System.Diagnostics.Stopwatch.GetTimestamp();
+            ulong tscAfter = NativeAudioRing.ReadCpuTsc();
+
+            // Simulate a 2 ms delayed producer wakeup after CRIWARE's callback.
+            System.Threading.Thread.Sleep(2);
+
+            Assert.True(ring.TryGetCallbackClock(
+                out long cbCount,
+                out uint rdIdx,
+                out int lastBlk,
+                out ulong cbTsc,
+                out long cbQpc));
+
+            Assert.Equal(1L, cbCount);
+            Assert.Equal(256u, rdIdx);
+            Assert.Equal(256, lastBlk);
+            Assert.True(cbTsc >= tscBefore && cbTsc <= tscAfter, "Callback TSC must lie within [tscBefore, tscAfter].");
+
+            double toleranceTicks = System.Diagnostics.Stopwatch.Frequency * 0.0005; // 0.5 ms tolerance
+            Assert.InRange((double)cbQpc, qpcBefore - toleranceTicks, qpcAfter + toleranceTicks);
+        }
+
+        [Fact]
         public void EndToEnd_SchedulerThroughNativeAudioRing_LocksBeatsTo24000Samples()
         {
             var cb = GetNativeCallback();

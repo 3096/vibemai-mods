@@ -125,6 +125,51 @@ namespace PrecisionTiming.Tests
         }
 
         [Fact]
+        public void StockGainAndBusCurves_MatchMai2AcbAndAcf()
+        {
+            // Default Vol 6 (0.6) * 1.642088 = 0.98525 (~1.0 full-scale); Vol 10 (1.0) = 1.642088 (+4.31 dB).
+            Assert.Equal(0.71f * 0.98f * 2.36f, AnswerSoundScheduler.NativeAnswerCueGain, 5);
+            Assert.InRange(0.6f * AnswerSoundScheduler.NativeAnswerCueGain, 0.98f, 0.99f);
+
+            // Vol 10 (1.0), Master 1.0, HP 0.5 (10/20) -> spk=1.0, hp=0.3886 (1P) / 0.3933 (2P)
+            AnswerSoundScheduler.ComputeStockBusSends(1.0f, 0.5f, 1.0f, 0, out float spk1P, out float hp1P);
+            Assert.Equal(1.0f, spk1P, 4);
+            Assert.Equal(0.3886f, hp1P, 4);
+
+            AnswerSoundScheduler.ComputeStockBusSends(1.0f, 0.5f, 0.6f, 1, out float spk2P, out float hp2P);
+            Assert.Equal(0.6f, spk2P, 4);
+            Assert.Equal(0.3933f * 0.6f, hp2P, 4);
+
+            // Mute -> 0 on both buses
+            AnswerSoundScheduler.ComputeStockBusSends(1.0f, 1.0f, 0.0f, 0, out float spkMute, out float hpMute);
+            Assert.Equal(0f, spkMute);
+            Assert.Equal(0f, hpMute);
+        }
+
+        [Fact]
+        public void ComputeTriggerShiftMs_CounterShiftsVisualOffsetWhilePreservingAnswerOffset()
+        {
+            const double auxComp = 10.0;
+
+            // Baseline: 33.0 - 10.0 = 23.0 ms.
+            Assert.Equal(23.0, AnswerSoundScheduler.ComputeTriggerShiftMs(auxComp, 0f, 0f), 6);
+
+            // VisualOffsetMs = +33.8 ms shifts note.time.msec by +33.8 ms, so
+            // answer sound trigger shift drops by -33.8 ms -> ANS stays locked to BGM
+            // while AUD - VIS shifts by -33.8 ms.
+            double baseNoteMsec = 1000.0;
+            double shiftedNoteMsec = baseNoteMsec + 33.8;
+            double ansWithoutVisOffset = baseNoteMsec + AnswerSoundScheduler.ComputeTriggerShiftMs(auxComp, 0f, 0f);
+            double ansWithVisOffset = shiftedNoteMsec + AnswerSoundScheduler.ComputeTriggerShiftMs(auxComp, 33.8f, 0f);
+            Assert.Equal(ansWithoutVisOffset, ansWithVisOffset, 4);
+            Assert.Equal(-33.8, (ansWithVisOffset - shiftedNoteMsec) - (ansWithoutVisOffset - baseNoteMsec), 4);
+
+            // AnswerSoundOffsetMs still trims ANS independently (+2.5 ms later).
+            double ansTrimmed = shiftedNoteMsec + AnswerSoundScheduler.ComputeTriggerShiftMs(auxComp, 33.8f, 2.5f);
+            Assert.Equal(2.5, ansTrimmed - ansWithVisOffset, 4);
+        }
+
+        [Fact]
         public void DeduplicateSortedMsec_CollapsesEachPairsAndFiltersNonFinite()
         {
             float[] input = new float[]
@@ -166,6 +211,10 @@ namespace PrecisionTiming.Tests
             Assert.Equal(0.05f, trimmedL[4], 4);
             Assert.Equal(-0.8f, trimmedR[7], 4);
             Assert.Equal(0.02f, trimmedL[17], 4);
+
+            float rms = AnswerSoundScheduler.ComputeWindowRms(trimmedL, trimmedR, 0, trimmedL.Length);
+            Assert.True(rms > 0.1f);
+            Assert.Equal(0f, AnswerSoundScheduler.ComputeWindowRms(trimmedL, trimmedR, 10, 10));
         }
 
         [Fact]

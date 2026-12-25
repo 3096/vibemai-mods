@@ -28,7 +28,10 @@ namespace PrecisionTiming
         const float DedupeEpsilonMs = 0.5f;
         const int ProducerBlockSamples = 256;
         const int TargetLeadSamples = 768; // 16.0 ms (3 CRIWARE ASR blocks)
-        const int MaxCaptureSamples = 48000;
+        const int CaptureBufferSamples = 96000; // 2.0 s contiguous snapshot (SE_GAME_ANSWER is 16,907 samples = 352.2 ms)
+        const int FallbackCaptureBufferSamples = 32768; // 682.7 ms fallback
+        const int MinValidAnswerSamples = 12000; // >= 250 ms ensures no middle chunk was dropped
+        const int MaxCaptureAttempts = 4;
         const double AuxInBufferCompensationMs = 10.0;
 
         sealed class SideEngine
@@ -44,6 +47,7 @@ namespace PrecisionTiming
             public bool AuxInRunning;
             public long StartCallbackCount;
             public bool ChartIndexed;
+            public float LastVoiceVolume = -1f;
             public float LastSpeakerSend = -1f;
             public float LastHeadphoneSend = -1f;
 
@@ -60,6 +64,7 @@ namespace PrecisionTiming
         static volatile bool producerRunning;
 
         static bool enabled = true;
+        static float visualOffsetMs;
         static float offsetMs;
         static float gain = 1f;
         static string customWavPath = "";
@@ -67,19 +72,14 @@ namespace PrecisionTiming
         static bool initialized;
         static bool waveformReady;
         static bool captureStarted;
-        static bool captureAttemptedSilent;
-        static bool captureRetriedAudible;
+        static int captureAttempts;
+        static int activeCaptureBufferSamples;
         static bool loggedInitFailure;
-
-        static bool captureUsingPollOnly;
-        static float[] capturePollL;
-        static float[] capturePollR;
 
         static CriAtomExPlayer capturePlayer;
         static CriAtomExOutputAnalyzer captureAnalyzer;
         static float[] captureBufL;
         static float[] captureBufR;
-        static int captureCount;
         static long captureStartTicks;
 
         static FieldInfo soundCtrlAcbsField;
@@ -98,9 +98,10 @@ namespace PrecisionTiming
             return false;
         }
 
-        public static void Configure(bool isEnabled, float answerOffsetMs, float answerGain, string wavPath)
+        public static void Configure(bool isEnabled, float visualOffset, float answerOffsetMs, float answerGain, string wavPath)
         {
             enabled = isEnabled;
+            visualOffsetMs = visualOffset;
             offsetMs = answerOffsetMs;
             gain = answerGain > 0f ? answerGain : 1f;
             customWavPath = wavPath ?? "";
@@ -112,6 +113,14 @@ namespace PrecisionTiming
             enabled = on;
             if (!on) OnSongEnd();
             else Reset();
+        }
+
+        public static void NotifyChartClockSnapped()
+        {
+            for (int i = 0; i < sides.Length; i++)
+            {
+                sides[i].Scheduler.ForceReanchor();
+            }
         }
 
         public static void Install(HarmonyLib.Harmony h)
@@ -164,13 +173,15 @@ namespace PrecisionTiming
                     eng.Ring = new NativeAudioRing();
                     eng.ReadStream = new CriAudioReadStream(nativeCb, eng.Ring.ControlPtr);
 
+                    float voiceVol = AnswerSoundScheduler.NativeAnswerCueGain * gain;
                     eng.AuxIn = new CriAtomExAuxIn(cfg);
                     eng.AuxIn.SetFormat(2, AnswerSoundScheduler.SampleRate);
-                    eng.AuxIn.SetVolume(1f);
+                    eng.AuxIn.SetVolume(voiceVol);
                     eng.AuxIn.SetBusSendLevel("MasterOut", 0f);
                     eng.AuxIn.SetBusSendLevel(eng.Side == 0 ? "Speaker_L" : "Speaker_R", 0f);
                     eng.AuxIn.SetBusSendLevel(eng.Side == 0 ? "Headphone_L" : "Headphone_R", 0f);
                     eng.AuxIn.SetInputReadStream(eng.ReadStream);
+                    eng.LastVoiceVolume = voiceVol;
                     eng.LastSpeakerSend = 0f;
                     eng.LastHeadphoneSend = 0f;
 
@@ -212,7 +223,7 @@ namespace PrecisionTiming
                 {
                     if (eng.AuxIn != null)
                     {
-                        SetSends(eng, 0f, 0f);
+                        SetVoiceAndSends(eng, 0f, 0f, 0f);
                         eng.AuxIn.Stop();
                         eng.AuxIn.Dispose();
                     }
@@ -226,6 +237,7 @@ namespace PrecisionTiming
                 }
                 catch { }
                 eng.Ring = null;
+                eng.LastVoiceVolume = -1f;
                 eng.LastSpeakerSend = -1f;
                 eng.LastHeadphoneSend = -1f;
             }
@@ -283,9 +295,23 @@ namespace PrecisionTiming
                             int blocks = 0;
                             while (eng.Ring.QueuedSamples < TargetLeadSamples && blocks < 4)
                             {
-                                long nowTicks = Stopwatch.GetTimestamp();
-                                uint queuedAfter = eng.Ring.QueuedSamples + ProducerBlockSamples;
-                                long effTicks = nowTicks + (long)Math.Round((double)queuedAfter * (double)freq / (double)AnswerSoundScheduler.SampleRate);
+                                long effTicks;
+                                long cbCount;
+                                uint cbReadIdx;
+                                int cbBlock;
+                                ulong cbTsc;
+                                long cbQpcTicks;
+                                if (eng.Ring.TryGetCallbackClock(out cbCount, out cbReadIdx, out cbBlock, out cbTsc, out cbQpcTicks))
+                                {
+                                    uint aheadSamples = unchecked((eng.Ring.WriteIndex + ProducerBlockSamples) - cbReadIdx);
+                                    effTicks = cbQpcTicks + (long)Math.Round((double)aheadSamples * (double)freq / (double)AnswerSoundScheduler.SampleRate);
+                                }
+                                else
+                                {
+                                    long nowTicks = Stopwatch.GetTimestamp();
+                                    uint queuedAfter = eng.Ring.QueuedSamples + ProducerBlockSamples;
+                                    effTicks = nowTicks + (long)Math.Round((double)queuedAfter * (double)freq / (double)AnswerSoundScheduler.SampleRate);
+                                }
                                 int n = eng.Scheduler.RenderBlock(eng.TmpL, eng.TmpR, ProducerBlockSamples, effTicks, freq);
                                 if (n <= 0) break;
                                 if (eng.Ring.WriteBlock(eng.TmpL, eng.TmpR, n) <= 0) break;
@@ -376,34 +402,20 @@ namespace PrecisionTiming
 
             if (!captureStarted)
             {
-                TryStartStockCapture(silentAttempt: !captureAttemptedSilent);
+                TryStartStockCapture();
                 return;
             }
 
-            if (captureAnalyzer != null)
-            {
-                if (!captureUsingPollOnly)
-                {
-                    captureAnalyzer.ExecutePcmCaptureCallback();
-                }
-                else
-                {
-                    captureAnalyzer.GetPcmData(ref capturePollL, 0);
-                    captureAnalyzer.GetPcmData(ref capturePollR, 1);
-                }
-            }
-
             double elapsedMs = (Stopwatch.GetTimestamp() - captureStartTicks) * 1000.0 / Stopwatch.Frequency;
-            bool stopped = (capturePlayer == null || capturePlayer.GetStatus() == CriAtomExPlayer.Status.PlayEnd || capturePlayer.GetStatus() == CriAtomExPlayer.Status.Stop);
-            if ((stopped && elapsedMs > 80.0) || elapsedMs > 450.0 || captureCount >= MaxCaptureSamples)
+            bool playEnded = (capturePlayer == null
+                || capturePlayer.GetStatus() == CriAtomExPlayer.Status.PlayEnd
+                || capturePlayer.GetStatus() == CriAtomExPlayer.Status.Stop);
+
+            // Once SE_GAME_ANSWER (352.2 ms = 16,907 samples) reaches PlayEnd, the voice stops
+            // writing into CRIWARE's 96,000-sample PcmCapturer buffer, so all 16,907 samples remain
+            // intact in the buffer even across multi-second Unity boot stalls.
+            if ((playEnded && elapsedMs >= 370.0) || elapsedMs >= 600.0)
             {
-                if (captureUsingPollOnly && capturePollL != null && captureCount == 0)
-                {
-                    int n = capturePollL.Length < MaxCaptureSamples ? capturePollL.Length : MaxCaptureSamples;
-                    Array.Copy(capturePollL, 0, captureBufL, 0, n);
-                    Array.Copy(capturePollR != null ? capturePollR : capturePollL, 0, captureBufR, 0, n);
-                    captureCount = n;
-                }
                 FinishStockCapture();
             }
         }
@@ -453,9 +465,10 @@ namespace PrecisionTiming
                 float masterVol = Singleton<SoundCtrl>.Instance._masterVolume;
                 float hpVol = GetHeadphoneVolume(eng.Side);
                 float ansVol = GetAnswerSoundVolume(score);
-                float spkSend = masterVol * ansVol * gain;
-                float hpSend = hpVol * ansVol * gain;
-                SetSends(eng, spkSend, hpSend);
+                float spkSend;
+                float hpSend;
+                AnswerSoundScheduler.ComputeStockBusSends(masterVol, hpVol, ansVol, eng.Side, out spkSend, out hpSend);
+                SetVoiceAndSends(eng, AnswerSoundScheduler.NativeAnswerCueGain * gain, spkSend, hpSend);
 
                 eng.Scheduler.SyncFromMainThread(isPlaying && eng.ChartIndexed && ansVol > 0f, songMsec, nowTicks, freq);
             }
@@ -488,7 +501,7 @@ namespace PrecisionTiming
             raw.Sort();
             float[] deduped = AnswerSoundScheduler.DeduplicateSortedMsec(raw.ToArray(), DedupeEpsilonMs);
             var triggers = new double[deduped.Length];
-            double totalShift = AnswerSoundScheduler.StockAnswerLeadMs - AuxInBufferCompensationMs + offsetMs;
+            double totalShift = AnswerSoundScheduler.ComputeTriggerShiftMs(AuxInBufferCompensationMs, visualOffsetMs, offsetMs);
             for (int i = 0; i < deduped.Length; i++)
             {
                 triggers[i] = deduped[i] + totalShift;
@@ -554,7 +567,13 @@ namespace PrecisionTiming
             }
         }
 
-        static void TryStartStockCapture(bool silentAttempt)
+        // Captures SE_GAME_ANSWER using CRIWARE's contiguous ring-buffer snapshot
+        // (GetPcmData with enablePcmCaptureCallback = false and a 2.0-second buffer).
+        //
+        // Avoids ExecutePcmCaptureCallback(): cri_ware_unity.dll allocates only 10
+        // callback slots (~83 ms) for queued callbacks, so any >83 ms Unity frame stall
+        // during boot silently drops a chunk out of the middle of the 352 ms waveform.
+        static void TryStartStockCapture()
         {
             try
             {
@@ -562,28 +581,20 @@ namespace PrecisionTiming
                 if (acb == null) return;
 
                 DisposeCaptureObjects();
-                captureBufL = new float[MaxCaptureSamples];
-                captureBufR = new float[MaxCaptureSamples];
-                captureCount = 0;
+                captureAttempts++;
 
                 capturePlayer = new CriAtomExPlayer();
-                captureUsingPollOnly = false;
-                captureAnalyzer = CreateCaptureAnalyzer(out captureUsingPollOnly);
-                if (captureAnalyzer == null)
+                captureAnalyzer = CreateCaptureAnalyzer(out activeCaptureBufferSamples);
+                if (captureAnalyzer == null || activeCaptureBufferSamples <= 0)
                 {
                     MelonLogger.Warning("[PrecisionTiming] CriAtomExOutputAnalyzer create failed; using synthetic fallback click.");
                     UseFallbackClick();
                     return;
                 }
-                if (!captureUsingPollOnly)
-                {
-                    captureAnalyzer.SetPcmCaptureCallback(OnCapturedPcm);
-                }
-                else
-                {
-                    capturePollL = new float[4096];
-                    capturePollR = new float[4096];
-                }
+
+                captureBufL = new float[activeCaptureBufferSamples];
+                captureBufR = new float[activeCaptureBufferSamples];
+
                 if (!captureAnalyzer.AttachExPlayer(capturePlayer))
                 {
                     MelonLogger.Warning("[PrecisionTiming] AttachExPlayer failed; using synthetic fallback click.");
@@ -598,20 +609,10 @@ namespace PrecisionTiming
                 capturePlayer.SetBusSendLevel("Speaker_R", 0f);
                 capturePlayer.SetBusSendLevel("Headphone_L", 0f);
                 capturePlayer.SetBusSendLevel("Headphone_R", 0f);
-                if (silentAttempt)
-                {
-                    captureAttemptedSilent = true;
-                    capturePlayer.SetAisacControl(4u, 1f);
-                    capturePlayer.SetAisacControl(5u, 0f);
-                    capturePlayer.SetAisacControl(2u, 0f);
-                    capturePlayer.SetAisacControl(3u, 0f);
-                }
-                else
-                {
-                    captureRetriedAudible = true;
-                    capturePlayer.SetAisacControl(4u, 0.2f);
-                    capturePlayer.SetBusSendLevel("Speaker_L", 0.2f);
-                }
+                capturePlayer.SetAisacControl(4u, 1f);
+                capturePlayer.SetAisacControl(5u, 0f);
+                capturePlayer.SetAisacControl(2u, 0f);
+                capturePlayer.SetAisacControl(3u, 0f);
 
                 captureStartTicks = Stopwatch.GetTimestamp();
                 capturePlayer.Start();
@@ -624,73 +625,79 @@ namespace PrecisionTiming
             }
         }
 
-        static CriAtomExOutputAnalyzer CreateCaptureAnalyzer(out bool pollOnly)
+        static CriAtomExOutputAnalyzer CreateCaptureAnalyzer(out int bufferSamples)
         {
-            pollOnly = false;
-            try
+            int[] sizes = new int[] { CaptureBufferSamples, FallbackCaptureBufferSamples };
+            for (int i = 0; i < sizes.Length; i++)
             {
-                var cfg = new CriAtomExOutputAnalyzer.Config();
-                cfg.enablePcmCapture = true;
-                cfg.enablePcmCaptureCallback = true;
-                cfg.numSpectrumAnalyzerBands = 8;
-                cfg.numCapturedPcmSamples = 4096;
-                return new CriAtomExOutputAnalyzer(cfg);
+                try
+                {
+                    var cfg = new CriAtomExOutputAnalyzer.Config();
+                    cfg.enablePcmCapture = true;
+                    cfg.enablePcmCaptureCallback = false;
+                    cfg.numSpectrumAnalyzerBands = 8;
+                    cfg.numCapturedPcmSamples = sizes[i];
+                    var analyzer = new CriAtomExOutputAnalyzer(cfg);
+                    bufferSamples = sizes[i];
+                    return analyzer;
+                }
+                catch { }
             }
-            catch { }
 
-            try
-            {
-                var cfg = new CriAtomExOutputAnalyzer.Config();
-                cfg.enablePcmCapture = true;
-                cfg.numSpectrumAnalyzerBands = 8;
-                cfg.numCapturedPcmSamples = 4096;
-                pollOnly = true;
-                return new CriAtomExOutputAnalyzer(cfg);
-            }
-            catch { }
-
+            bufferSamples = 0;
             return null;
-        }
-
-        static void OnCapturedPcm(float[] dataL, float[] dataR, int numChannels, int numData)
-        {
-            if (captureBufL == null || numData <= 0) return;
-            int space = MaxCaptureSamples - captureCount;
-            if (space <= 0) return;
-            int take = numData < space ? numData : space;
-            Array.Copy(dataL, 0, captureBufL, captureCount, take);
-            if (numChannels > 1 && dataR != null)
-                Array.Copy(dataR, 0, captureBufR, captureCount, take);
-            else
-                Array.Copy(dataL, 0, captureBufR, captureCount, take);
-            captureCount += take;
         }
 
         static void FinishStockCapture()
         {
             captureStarted = false;
+            try
+            {
+                if (captureAnalyzer != null)
+                {
+                    captureAnalyzer.GetPcmData(ref captureBufL, 0);
+                    captureAnalyzer.GetPcmData(ref captureBufR, 1);
+                }
+            }
+            catch (Exception e)
+            {
+                MelonLogger.Warning("[PrecisionTiming] GetPcmData failed: " + e.Message);
+            }
+
+            int capturedLen = captureBufL != null ? captureBufL.Length : 0;
             float[] tl, tr;
             float peak;
             bool ok = AnswerSoundScheduler.TrimWaveform(
-                captureBufL, captureBufR, captureCount,
-                0.002f, 0.0005f, out tl, out tr, out peak);
+                captureBufL, captureBufR, capturedLen,
+                0.001f, 0.0002f, out tl, out tr, out peak);
             DisposeCaptureObjects();
 
-            if (ok && peak > 0.005f)
+            if (ok && peak > 0.05f && tl.Length >= MinValidAnswerSamples)
             {
-                ApplyWaveformToBothSides(tl, tr);
-                MelonLogger.Msg("[PrecisionTiming] Captured native SE_GAME_ANSWER (" + tl.Length
-                    + " samples / " + (tl.Length / 48.0).ToString("F1") + " ms, peak=" + peak.ToString("F3") + ").");
+                // Verify resonant body (20..70 ms = samples 960..3360) was not hollowed out.
+                float bodyRms = AnswerSoundScheduler.ComputeWindowRms(tl, tr, 960, 3360);
+                if (bodyRms >= 0.08f || captureAttempts >= MaxCaptureAttempts)
+                {
+                    ApplyWaveformToBothSides(tl, tr);
+                    MelonLogger.Msg("[PrecisionTiming] Captured intact native SE_GAME_ANSWER (" + tl.Length
+                        + " samples / " + (tl.Length / 48.0).ToString("F1")
+                        + " ms, peak=" + peak.ToString("F3")
+                        + ", bodyRms=" + bodyRms.ToString("F3")
+                        + ", attempt=" + captureAttempts + ").");
+                    return;
+                }
+                MelonLogger.Warning("[PrecisionTiming] Captured SE_GAME_ANSWER bodyRms too low (" + bodyRms.ToString("F3") + "); retrying.");
                 return;
             }
 
-            if (!captureRetriedAudible)
+            if (captureAttempts < MaxCaptureAttempts)
             {
-                MelonLogger.Msg("[PrecisionTiming] Silent capture returned peak=" + peak.ToString("F4") + "; retrying with low-level bus send.");
+                int len = (ok && tl != null) ? tl.Length : 0;
+                MelonLogger.Msg("[PrecisionTiming] Capture incomplete (trimmedSamples=" + len + ", peak=" + peak.ToString("F4") + "); retrying (attempt " + captureAttempts + "/" + MaxCaptureAttempts + ").");
                 return;
             }
 
-            MelonLogger.Warning("[PrecisionTiming] Native capture empty (samples=" + captureCount + ", peak=" + peak.ToString("F4") + "); using synthetic fallback click.");
+            MelonLogger.Warning("[PrecisionTiming] Native capture failed after " + captureAttempts + " attempts; using synthetic fallback click.");
             UseFallbackClick();
         }
 
@@ -719,14 +726,19 @@ namespace PrecisionTiming
             capturePlayer = null;
             captureBufL = null;
             captureBufR = null;
-            captureCount = 0;
         }
 
-        static void SetSends(SideEngine eng, float speakerSend, float headphoneSend)
+        static void SetVoiceAndSends(SideEngine eng, float voiceVolume, float speakerSend, float headphoneSend)
         {
             if (eng.AuxIn == null) return;
+            if (voiceVolume < 0f) voiceVolume = 0f;
             if (speakerSend < 0f) speakerSend = 0f;
             if (headphoneSend < 0f) headphoneSend = 0f;
+            if (Math.Abs(voiceVolume - eng.LastVoiceVolume) > 0.001f)
+            {
+                eng.LastVoiceVolume = voiceVolume;
+                eng.AuxIn.SetVolume(voiceVolume);
+            }
             if (Math.Abs(speakerSend - eng.LastSpeakerSend) > 0.001f)
             {
                 eng.LastSpeakerSend = speakerSend;
