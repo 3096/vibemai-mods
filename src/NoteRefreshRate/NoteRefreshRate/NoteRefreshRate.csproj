@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsMelonMod>true</IsMelonMod>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <RootNamespace>NoteRefreshRate</RootNamespace>
+    <AssemblyName>NoteRefreshRate</AssemblyName>
+    <Version>1.0.0</Version>
+    <Description>Per-player playfield note visual refresh rate limiter for Sinmai (keeps menus, judgment, effects, and audio at native FPS).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Compile NoteRefreshRate.Core directly into NoteRefreshRate.dll so users only need a single DLL in Mods\. -->
+  <ItemGroup>
+    <Compile Include="..\NoteRefreshRate.Core\*.cs" Link="Core\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

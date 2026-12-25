@@ -21,3 +21,4 @@ jobs:
       - name: Build and test pure-logic libraries
         run: |
           dotnet test tests/PrecisionTiming.Tests/PrecisionTiming.Tests.csproj -c Release --verbosity normal
+          dotnet test tests/NoteRefreshRate.Tests/NoteRefreshRate.Tests.csproj -c Release --verbosity normal

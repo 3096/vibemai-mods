@@ -7,6 +7,7 @@ A collection of open-source MelonLoader mods for Sinmai, built with modern SDK-s
 | Mod | Version | Description |
 | --- | --- | --- |
 | [`PrecisionTiming`](src/PrecisionTiming/) | `1.0.0` | Sample-accurate 48 kHz answer sound and sub-millisecond async input timestamping at locked 60 FPS. |
+| [`NoteRefreshRate`](src/NoteRefreshRate/) | `1.0.0` | Independent per-player (1P/2P) playfield note visual refresh rate limiter (e.g. 60 Hz arcade feel on 120–480 Hz monitors) while keeping menus, judgment, effects, and audio at native FPS. |
 
 ---
 
@@ -20,7 +21,7 @@ In stock Sinmai, both answer-sound playback and input judgment are quantized to 
    - Suppresses the frame-quantized `SE_GAME_ANSWER` call during active gameplay and renders answer sounds directly into CRIWARE's 48 kHz 8-channel ASR mixer via `CriAtomExAuxIn`.
    - Anchors chart timestamps to the 48 kHz DAC sample counter using a two-stage PLL (fast acquire during pre-roll, slow track during gameplay, hard re-anchor on seek or practice-mode loop).
    - Captures the game's native `SE_GAME_ANSWER` PCM waveform (or loads an optional custom 48 kHz 16-bit PCM WAV), preserving stock speaker/headphone volume and 8-channel ASR routing.
-   - Uses a pure-native x64 `CriAudioReadStream` callback (`NativeAudioRing`) backed by a lock-free stereo ring buffer, so CRIWARE's real-time audio thread is never attached to Mono's Boehm GC — eliminating GC-induced audio pops during menus and scene transitions.
+   - Uses a pure-native x64 `CriAudioReadStream` callback (`NativeAudioRing`) backed by a lock-free stereo ring buffer that hardware-stamps each CRIWARE ASR pull with `lfence + rdtsc`, giving sub-microsecond DAC clock anchoring with zero producer-thread wake jitter while keeping CRIWARE's real-time audio thread completely invisible to Mono's Boehm GC.
    - Only creates/runs the AuxIn stream and producer thread while a chart is actively playing (`GameProcess`).
 
 2. **Sub-millisecond Async Input Timestamping (`PrecisionInput`)**
@@ -29,6 +30,14 @@ In stock Sinmai, both answer-sound playback and input judgment are quantized to 
      - **Serial Touch Panel** (via `IO.NewTouchPanel.GetSwitchData`)
      - **Keyboard** (via a dedicated Win32 Raw Input background thread)
    - Aligns each timestamp to `NotesManager.GetCurrentMsec()` (anchored per frame via `NotesManager.UpdateTimer`, compatible with AquaMai `PracticeMode` speed scaling) and shifts by `+25.0 ms` (`StockMeanFrameDelayMs`) so your existing offset calibration remains centered while removing the `±8.33 ms` frame quantization.
+
+3. **Unified Audio–Visual Hardware Offset Calibration (`VisualOffsetMs`)**
+   - Adds an unbounded, millisecond-precision visual delay to `UserOption.GetAdjustMSec()` (leaving each player's in-game Judge A at `0.0`) while automatically counter-shifting `PrecisionAnswerSound` so **Answer Sound stays strictly locked to BGM**.
+   - Positive `VisualOffsetMs` delays chart visuals later relative to audio (making `AUD − VIS` more negative — e.g., matching an official cabinet's `~−19 ms` AV offset on low-latency monitors or higher-latency PC audio paths).
+
+4. **One-Time Settled Chart-Start Alignment (`EnableStartupFrameSync`)**
+   - In stock Sinmai, `NotesManager.StartPlay(0f)` starts its `Stopwatch` ~92–100 ms *before* `_gameMovie.Play(0)` and `SoundManager.StartMusic()` run. At 120 Hz, `11 × 8.333 ms = 91.67 ms` sits right on SEGA's `ElapsedMilliseconds > 91` integer threshold (randomly shifting BGM start by `8.33 ms`), while video decode startup hitches randomize the initial VSync phase across a full `1/FPS` window.
+   - `StartupClockAligner` waits ~10 settled render frames after `StartMusic()`, snaps the chart clock **once** to `100.0 ms + round(elapsed / framePeriod) * framePeriod` (fixing the 120 Hz BGM frame-11/12 jump and locking the starting VSync phase), and never touches the clock again so audio and input free-run decoupled from render frames.
 
 ### Installation
 
@@ -41,6 +50,8 @@ In stock Sinmai, both answer-sound playback and input judgment are quantized to 
 
 ```ini
 [PrecisionTiming]
+VisualOffsetMs = 0.0
+EnableStartupFrameSync = true
 EnablePrecisionAnswerSound = true
 AnswerSoundOffsetMs = 0.0
 AnswerSoundGain = 1.0
@@ -52,11 +63,44 @@ ToggleInputKey = "F7"
 ToggleAnswerSoundKey = "F8"
 ```
 
+The three offset dials are orthogonal and measured in milliseconds:
+- **`AnswerSoundOffsetMs`** — Fine-trims `PrecisionAnswerSound` relative to BGM (`ANS − BGM = 0`).
+- **`VisualOffsetMs`** — Shifts chart visuals relative to all audio (`BGM` + `ANS`), keeping `ANS` locked to `BGM` (`+X` ms shifts `AUD − VIS` by `−X` ms).
+- **`InputOffsetMs`** — Shifts precision input judgment center relative to the stock 60 FPS mean.
+
 ### Live A/B Hotkeys
 
 - **`F7`** — Toggle Precision Input on/off at runtime.
 - **`F8`** — Toggle Precision Answer Sound on/off at runtime (falls back to stock `SE_GAME_ANSWER`).
 - Set `EnableHotkeys = false` or bind either key to `"None"` to disable hotkeys.
+
+---
+
+## NoteRefreshRate
+
+Players used to an official 60 Hz arcade cabinet often prefer 60 FPS note motion even on 120 Hz, 240 Hz, or future 480 Hz monitors — while 1P and 2P may want different refresh rates on the same cabinet. `NoteRefreshRate` lets each player independently limit the visual refresh rate of **moving playfield guidance** while keeping the game itself, menus, animations, hit effects, judgment feedback, input scanning, and audio running at full native display FPS.
+
+### Features
+
+- **Independent 1P & 2P visual throttling:** Latches the visual chart timestamp per monitor side (`MonitorId = 0 / 1`) on every `stride`-th render frame for Taps, Breaks, Stars (including accumulated star spin), Holds, BreakHolds, Touch notes, TouchHold gauges, Slides, SlideFans, and Bar guides.
+- **Native responsiveness preserved:** Input judgment (`NoteCheck()` / `PrecisionTiming`), hit explosions, judgment text, menus, and audio are never throttled. Fully compatible alongside `PrecisionTiming`.
+- **Auto-detecting, future-proof option ladder:** Measures the actual running frame rate and builds power-of-2 stride steps down to `>= 1 Hz` (e.g. `120 → 60 → 30 → 15 → 7.5 → 3.75 → 1.875 Hz`, or `480 → 240 → 120 → 60 → 30 → 15 → 7.5 → 3.75 → 1.875 Hz`).
+- **Native in-game Option Select integration:** Automatically registers a **Note Refresh Rate** card in AquaMai's Option Select **MOD** tab (zero compile-time dependency on AquaMai; falls back gracefully to `MelonPreferences.cfg` defaults if AquaMai is not installed).
+- **Per-player persistence & prank-rate safety:** Saves logged-in players' target Hz by `UserID` to `UserData\NoteRefreshRate\profiles.txt` (`Native` auto-tracks monitor upgrades; explicit choices like `60Hz` stay `60Hz`). Guests never persist, and ultra-low prank rates below `MinPersistedHz` (default `30Hz`) are marked `(Session)` and automatically reset next credit.
+
+### Installation
+
+1. Copy `NoteRefreshRate.dll` into `<GameDir>\Mods\`.
+2. In-game, open Option Select → **MOD** tab → **Note Refresh Rate** (requires AquaMai), or configure fallback defaults in `UserData\MelonPreferences.cfg`:
+
+```ini
+[NoteRefreshRate]
+EnableMod = true
+MinPersistedHz = 30.0
+DefaultTargetHz1P = 0.0
+DefaultTargetHz2P = 0.0
+OverrideNominalDisplayHz = 0.0
+```
 
 ---
 
@@ -72,6 +116,7 @@ ToggleAnswerSoundKey = "F8"
 
 ```powershell
 dotnet test tests/PrecisionTiming.Tests/PrecisionTiming.Tests.csproj -c Release
+dotnet test tests/NoteRefreshRate.Tests/NoteRefreshRate.Tests.csproj -c Release
 ```
 
 ### Building Mod DLLs
@@ -113,11 +158,15 @@ vibemai-mods/
 ├── Directory.Build.user.props.example # Local GameDir template (copy to Directory.Build.user.props)
 ├── vibemai-mods.sln
 ├── src/
-│   └── PrecisionTiming/
-│       ├── PrecisionTiming.Core/      # Pure-logic library (net8.0, zero Unity/CRIWARE deps)
-│       └── PrecisionTiming/           # Self-contained MelonLoader mod (net472, x64)
+│   ├── PrecisionTiming/
+│   │   ├── PrecisionTiming.Core/      # Pure-logic library (net8.0, zero Unity/CRIWARE deps)
+│   │   └── PrecisionTiming/           # Self-contained MelonLoader mod (net472, x64)
+│   └── NoteRefreshRate/
+│       ├── NoteRefreshRate.Core/      # Pure-logic library (net8.0, zero Unity/AquaMai deps)
+│       └── NoteRefreshRate/           # Self-contained MelonLoader mod (net472, x64)
 └── tests/
-    └── PrecisionTiming.Tests/         # xUnit test suite (runs in CI without game files)
+    ├── PrecisionTiming.Tests/         # xUnit test suite (runs in CI without game files)
+    └── NoteRefreshRate.Tests/         # xUnit test suite (runs in CI without game files)
 ```
 
 ### Adding a New Mod
