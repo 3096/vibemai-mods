@@ -7,7 +7,7 @@ A collection of open-source MelonLoader mods for Sinmai, built with modern SDK-s
 | Mod | Version | Description |
 | --- | --- | --- |
 | [`PrecisionTiming`](src/PrecisionTiming/) | `1.0.0` | Sample-accurate 48 kHz answer sound and sub-millisecond async input timestamping at locked 60 FPS. |
-| [`NoteRefreshRate`](src/NoteRefreshRate/) | `1.0.0` | Independent per-player (1P/2P) playfield note visual refresh rate limiter (e.g. 60 Hz arcade feel on 120–480 Hz monitors) while keeping menus, judgment, effects, and audio at native FPS. |
+| [`AdvancedSettings`](src/AdvancedSettings/) | `1.0.0` | Per-player advanced gameplay settings: independent **Note Refresh Rate** (60 Hz arcade feel on high-Hz monitors) and **Judgement Timing B - Auto** (per-chart max-101%-score Timing B optimization & persistence). |
 
 ---
 
@@ -76,30 +76,47 @@ The three offset dials are orthogonal and measured in milliseconds:
 
 ---
 
-## NoteRefreshRate
+## AdvancedSettings
 
-Players used to an official 60 Hz arcade cabinet often prefer 60 FPS note motion even on 120 Hz, 240 Hz, or future 480 Hz monitors — while 1P and 2P may want different refresh rates on the same cabinet. `NoteRefreshRate` lets each player independently limit the visual refresh rate of **moving playfield guidance** while keeping the game itself, menus, animations, hit effects, judgment feedback, input scanning, and audio running at full native display FPS.
+A per-player settings suite for Sinmai hosting multiple advanced gameplay options in one self-contained DLL (`AdvancedSettings.dll`).
 
-### Features
+### 1. Note Refresh Rate
+
+Players used to an official 60 Hz arcade cabinet often prefer 60 FPS note motion even on 120 Hz, 240 Hz, or future 480 Hz monitors — while 1P and 2P may want different refresh rates on the same cabinet.
 
 - **Independent 1P & 2P visual throttling:** Latches the visual chart timestamp per monitor side (`MonitorId = 0 / 1`) on every `stride`-th render frame for Taps, Breaks, Stars (including accumulated star spin), Holds, BreakHolds, Touch notes, TouchHold gauges, Slides, SlideFans, and Bar guides.
-- **Native responsiveness preserved:** Input judgment (`NoteCheck()` / `PrecisionTiming`), hit explosions, judgment text, menus, and audio are never throttled. Fully compatible alongside `PrecisionTiming`.
-- **Auto-detecting, future-proof option ladder:** Measures the actual running frame rate and builds power-of-2 stride steps down to `>= 1 Hz` (e.g. `120 → 60 → 30 → 15 → 7.5 → 3.75 → 1.875 Hz`, or `480 → 240 → 120 → 60 → 30 → 15 → 7.5 → 3.75 → 1.875 Hz`).
-- **Native in-game Option Select integration:** Automatically registers a **Note Refresh Rate** card in AquaMai's Option Select **MOD** tab (zero compile-time dependency on AquaMai; falls back gracefully to `MelonPreferences.cfg` defaults if AquaMai is not installed).
-- **Per-player persistence & prank-rate safety:** Saves logged-in players' target Hz by `UserID` to `UserData\NoteRefreshRate\profiles.txt` (`Native` auto-tracks monitor upgrades; explicit choices like `60Hz` stay `60Hz`). Guests never persist, and ultra-low prank rates below `MinPersistedHz` (default `30Hz`) are marked `(Session)` and automatically reset next credit.
+- **Native responsiveness preserved:** Input judgment (`NoteCheck()` / `PrecisionTiming`), hit explosions, judgment text, menus, and audio stay at full native display FPS.
+- **Auto-detecting, future-proof option ladder:** Measures the actual running frame rate and generates power-of-2 stride steps down to `>= 1 Hz` (e.g. `120 → 60 → 30 → 15 → 7.5 → 3.75 → 1.875 Hz`, or `480 → 240 → 120 → 60 → ... → 1.875 Hz`).
+- **Per-player persistence & prank-rate safety:** Saved by `UserID` to `UserData\AdvancedSettings\note_refresh_rate.txt` (`Native` auto-tracks monitor upgrades; explicit choices like `60Hz` stay `60Hz`). Guests never persist, and ultra-low prank rates below `MinPersistedRefreshHz` (default `30 Hz`) stay `(Session)` only.
 
-### Installation
+### 2. Judgement Timing B - Auto
 
-1. Copy `NoteRefreshRate.dll` into `<GameDir>\Mods\`.
-2. In-game, open Option Select → **MOD** tab → **Note Refresh Rate** (requires AquaMai), or configure fallback defaults in `UserData\MelonPreferences.cfg`:
+Adds an **`AUTO`** mode on top of the stock `-2.0 .. +2.0` Judgement Timing B range (`Option Select → Game Settings → Judgement Timing B`, past `+2.0`, plus a 1-tap **`Judge Timing B Auto`** toggle on AquaMai's **MOD** tab).
+
+- **Per-chart persistence with cross-session fallback:** Uses the chart's previously saved optimal Timing B (`musicId + difficulty`) when available; for unplayed charts, inherits the player's **last played chart's** Timing B (persisted across play sessions in `UserData\AdvancedSettings\auto_timing_b.txt`).
+- **Max-101%-score post-song optimization:** Records every note's raw judgment delta (Tap, Break, Ex, Touch, Hold/BreakHold/TouchHold head + body release stats, Slide + lastWaitTime), finds the Timing B that maximizes the exact **101.0000%** achievement score (breaking ties by highest DX score, then centering on the player's hit distribution), and updates `GameScoreList` (`Achivement`, `DxScore`, `Combo`/`MaxCombo`, `Fast`/`Late`, per-note counts, `ComboType`, `SyncType`, `VsRank`) **before** the end-of-song banner, Result screen, Rating update, local save, Ghost upload, and AquaMai `ImmediateSave` per-song upload.
+
+### Installation & Configuration
+
+1. Copy `AdvancedSettings.dll` into `<GameDir>\Mods\`.
+2. In-game:
+   - **Note Refresh Rate:** Option Select → **MOD** tab → **Note Refresh Rate** (requires AquaMai).
+   - **Judgement Timing B - Auto:** Option Select → **Game Settings** → **Judgement Timing B** (scroll past `+2.0` to `AUTO`), or Option Select → **MOD** tab → **Judge Timing B Auto**.
+3. Optional settings in `UserData\MelonPreferences.cfg`:
 
 ```ini
-[NoteRefreshRate]
-EnableMod = true
-MinPersistedHz = 30.0
-DefaultTargetHz1P = 0.0
-DefaultTargetHz2P = 0.0
+[AdvancedSettings]
+EnableNoteRefreshRate = true
+MinPersistedRefreshHz = 30.0
+DefaultRefreshHz1P = 0.0
+DefaultRefreshHz2P = 0.0
 OverrideNominalDisplayHz = 0.0
+EnableAutoTimingB = true
+DefaultAutoTimingB1P = false
+DefaultAutoTimingB2P = false
+AutoTimingBMinFrame = -2.0
+AutoTimingBMaxFrame = 2.0
+AutoTimingBStepFrame = 0.1
 ```
 
 ---
@@ -116,7 +133,7 @@ OverrideNominalDisplayHz = 0.0
 
 ```powershell
 dotnet test tests/PrecisionTiming.Tests/PrecisionTiming.Tests.csproj -c Release
-dotnet test tests/NoteRefreshRate.Tests/NoteRefreshRate.Tests.csproj -c Release
+dotnet test tests/AdvancedSettings.Tests/AdvancedSettings.Tests.csproj -c Release
 ```
 
 ### Building Mod DLLs
@@ -161,12 +178,12 @@ vibemai-mods/
 │   ├── PrecisionTiming/
 │   │   ├── PrecisionTiming.Core/      # Pure-logic library (net8.0, zero Unity/CRIWARE deps)
 │   │   └── PrecisionTiming/           # Self-contained MelonLoader mod (net472, x64)
-│   └── NoteRefreshRate/
-│       ├── NoteRefreshRate.Core/      # Pure-logic library (net8.0, zero Unity/AquaMai deps)
-│       └── NoteRefreshRate/           # Self-contained MelonLoader mod (net472, x64)
+│   └── AdvancedSettings/
+│       ├── AdvancedSettings.Core/     # Pure-logic library (net8.0, zero Unity/AquaMai deps)
+│       └── AdvancedSettings/          # Self-contained MelonLoader mod (net472, x64)
 └── tests/
     ├── PrecisionTiming.Tests/         # xUnit test suite (runs in CI without game files)
-    └── NoteRefreshRate.Tests/         # xUnit test suite (runs in CI without game files)
+    └── AdvancedSettings.Tests/        # xUnit test suite (runs in CI without game files)
 ```
 
 ### Adding a New Mod

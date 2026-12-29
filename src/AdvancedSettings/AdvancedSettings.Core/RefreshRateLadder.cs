@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
-namespace NoteRefreshRate.Core
+namespace AdvancedSettings.Core
 {
     public struct RefreshRateOption
     {
@@ -98,7 +98,6 @@ namespace NoteRefreshRate.Core
                 return 0; // Native
             }
 
-            // If savedTargetHz is at or above the current display's native rate, select Native.
             if (savedTargetHz >= options[0].EffectiveHz * 0.975)
             {
                 return 0;
@@ -124,8 +123,8 @@ namespace NoteRefreshRate.Core
     {
         const int WindowSize = 45;
         const int MinSamplesToLock = 20;
-        const double MinValidDtMs = 0.4;  // 2500 Hz upper sanity bound
-        const double MaxValidDtMs = 50.0; // 20 Hz lower bound (ignore scene-load stalls)
+        const double MinValidDtMs = 0.4;
+        const double MaxValidDtMs = 50.0;
 
         readonly double[] _dtWindow = new double[WindowSize];
         readonly double[] _sortScratch = new double[WindowSize];

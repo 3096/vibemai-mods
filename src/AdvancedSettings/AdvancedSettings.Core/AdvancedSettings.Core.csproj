@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>AdvancedSettings.Core</RootNamespace>
+    <AssemblyName>AdvancedSettings.Core</AssemblyName>
+    <Description>Pure-logic core library for AdvancedSettings (Note Refresh Rate and Judgement Timing B Auto).</Description>
+  </PropertyGroup>
+</Project>

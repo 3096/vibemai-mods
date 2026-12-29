@@ -1,19 +1,19 @@
 using System;
 using System.IO;
-using NoteRefreshRate.Core;
+using AdvancedSettings.Core;
 using Xunit;
 
-namespace NoteRefreshRate.Tests;
+namespace AdvancedSettings.Tests;
 
 public sealed class RefreshProfileStoreTests
 {
     [Theory]
-    [InlineData(0.0, 30.0, true)]     // Native always persists
-    [InlineData(60.0, 30.0, true)]    // Normal cab rate persists
-    [InlineData(30.0, 30.0, true)]    // Threshold inclusive
-    [InlineData(15.0, 30.0, false)]   // Prank rate is session-only
-    [InlineData(1.875, 30.0, false)]  // Ultra-low prank rate is session-only
-    [InlineData(1.875, 0.0, true)]    // Threshold 0 disables session-only filter
+    [InlineData(0.0, 30.0, true)]
+    [InlineData(60.0, 30.0, true)]
+    [InlineData(30.0, 30.0, true)]
+    [InlineData(15.0, 30.0, false)]
+    [InlineData(1.875, 30.0, false)]
+    [InlineData(1.875, 0.0, true)]
     public void ShouldPersist_EnforcesPrankRateThreshold(double targetHz, double minPersistedHz, bool expected)
     {
         Assert.Equal(expected, RefreshProfileStore.ShouldPersist(targetHz, minPersistedHz));
@@ -22,16 +22,16 @@ public sealed class RefreshProfileStoreTests
     [Fact]
     public void SaveAndLoad_RoundTripsProfilesAndIgnoresGuestZero()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), "nrr-tests-" + Guid.NewGuid().ToString("N"));
-        string file = Path.Combine(tempDir, "profiles.txt");
+        string tempDir = Path.Combine(Path.GetTempPath(), "adv-nrr-tests-" + Guid.NewGuid().ToString("N"));
+        string file = Path.Combine(tempDir, "note_refresh_rate.txt");
         try
         {
             var store = new RefreshProfileStore();
-            store.Set(0UL, 60.0);          // Guest ID 0 must be ignored
+            store.Set(0UL, 60.0);
             store.Set(100001UL, 60.0);
             store.Set(100002UL, 30.0);
             store.Set(100003UL, 60.0);
-            store.Set(100003UL, 0.0);      // Setting back to Native removes entry
+            store.Set(100003UL, 0.0);
 
             Assert.Equal(2, store.Count);
             store.SaveFile(file);

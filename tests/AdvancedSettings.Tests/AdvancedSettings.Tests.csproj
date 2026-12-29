@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\NoteRefreshRate\NoteRefreshRate.Core\NoteRefreshRate.Core.csproj" />
+    <ProjectReference Include="..\..\src\AdvancedSettings\AdvancedSettings.Core\AdvancedSettings.Core.csproj" />
   </ItemGroup>
 
 </Project>

@@ -2,8 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using HarmonyLib;
 
-namespace NoteRefreshRate
+namespace AdvancedSettings
 {
     public interface IModSettingItem
     {
@@ -21,20 +22,21 @@ namespace NoteRefreshRate
     }
 
     // Dynamically emits a lightweight wrapper implementing AquaMai.Core.Types.IPlayerSettingsItem
-    // so NoteRefreshRate registers cleanly into Sinmai's native Option Select MOD tab without
+    // so AdvancedSettings registers cleanly into Sinmai's native Option Select MOD tab without
     // requiring AquaMai.Core.dll as a compile-time dependency.
     internal static class AquaMaiSettingsBridge
     {
         static readonly object Sync = new object();
-        static readonly Dictionary<Type, Type> ProxyCache = new Dictionary<Type, Type>();
+        static readonly Dictionary<System.Type, System.Type> ProxyCache = new Dictionary<System.Type, System.Type>();
         static ModuleBuilder _dynamicModule;
+        static bool _localePatched;
 
         public static bool TryRegister(IModSettingItem item, Action<string> logWarning)
         {
             try
             {
-                Type managerType = FindType("AquaMai.Core.Helpers.GameSettingsManager");
-                Type ifaceType = FindType("AquaMai.Core.Types.IPlayerSettingsItem");
+                System.Type managerType = FindType("AquaMai.Core.Helpers.GameSettingsManager");
+                System.Type ifaceType = FindType("AquaMai.Core.Types.IPlayerSettingsItem");
                 if (managerType == null || ifaceType == null)
                 {
                     return false;
@@ -63,24 +65,60 @@ namespace NoteRefreshRate
             }
         }
 
-        public static Type FindType(string fullName)
+        public static void TryEnsureAsciiModTabLabel(HarmonyLib.Harmony harmony)
+        {
+            if (_localePatched || harmony == null) return;
+            try
+            {
+                System.Type localeType = FindType("AquaMai.Core.Resources.Locale");
+                if (localeType == null) return;
+                MethodInfo getter = AccessTools.PropertyGetter(localeType, "GameSettingsMod");
+                if (getter == null) return;
+                harmony.Patch(
+                    getter,
+                    postfix: new HarmonyMethod(typeof(AquaMaiSettingsBridge), nameof(LocaleGameSettingsModPostfix)));
+                _localePatched = true;
+            }
+            catch
+            {
+            }
+        }
+
+        static void LocaleGameSettingsModPostfix(ref string __result)
+        {
+            if (string.IsNullOrEmpty(__result))
+            {
+                __result = "MOD";
+                return;
+            }
+            for (int i = 0; i < __result.Length; i++)
+            {
+                if (__result[i] > 127)
+                {
+                    __result = "MOD";
+                    return;
+                }
+            }
+        }
+
+        public static System.Type FindType(string fullName)
         {
             Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
             for (int i = 0; i < asms.Length; i++)
             {
-                Type t = asms[i].GetType(fullName, false);
+                System.Type t = asms[i].GetType(fullName, false);
                 if (t != null) return t;
             }
             return null;
         }
 
-        static object CreateProxy(Type targetInterface, IModSettingItem inner)
+        static object CreateProxy(System.Type targetInterface, IModSettingItem inner)
         {
             if (targetInterface == null) throw new ArgumentNullException("targetInterface");
             if (!targetInterface.IsInterface) throw new ArgumentException("targetInterface must be an interface");
             if (inner == null) throw new ArgumentNullException("inner");
 
-            Type proxyType;
+            System.Type proxyType;
             lock (Sync)
             {
                 if (!ProxyCache.TryGetValue(targetInterface, out proxyType))
@@ -92,11 +130,11 @@ namespace NoteRefreshRate
             return Activator.CreateInstance(proxyType, new object[] { inner });
         }
 
-        static Type BuildProxyType(Type targetInterface)
+        static System.Type BuildProxyType(System.Type targetInterface)
         {
             if (_dynamicModule == null)
             {
-                var asmName = new AssemblyName("NoteRefreshRate.AquaMaiProxy");
+                var asmName = new AssemblyName("AdvancedSettings.AquaMaiProxy");
                 var asm = AppDomain.CurrentDomain.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
                 _dynamicModule = asm.DefineDynamicModule("ProxyModule");
             }
@@ -119,19 +157,19 @@ namespace NoteRefreshRate
                 new[] { typeof(IModSettingItem) });
             var ctorIl = ctor.GetILGenerator();
             ctorIl.Emit(OpCodes.Ldarg_0);
-            ctorIl.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes));
+            ctorIl.Emit(OpCodes.Call, typeof(object).GetConstructor(System.Type.EmptyTypes));
             ctorIl.Emit(OpCodes.Ldarg_0);
             ctorIl.Emit(OpCodes.Ldarg_1);
             ctorIl.Emit(OpCodes.Stfld, innerField);
             ctorIl.Emit(OpCodes.Ret);
 
-            Type sourceInterface = typeof(IModSettingItem);
+            System.Type sourceInterface = typeof(IModSettingItem);
             MethodInfo[] ifaceMethods = targetInterface.GetMethods();
             for (int i = 0; i < ifaceMethods.Length; i++)
             {
                 MethodInfo targetMethod = ifaceMethods[i];
                 ParameterInfo[] parameters = targetMethod.GetParameters();
-                Type[] paramTypes = new Type[parameters.Length];
+                System.Type[] paramTypes = new System.Type[parameters.Length];
                 for (int p = 0; p < parameters.Length; p++)
                 {
                     paramTypes[p] = parameters[p].ParameterType;

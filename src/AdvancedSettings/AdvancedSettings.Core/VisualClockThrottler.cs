@@ -1,6 +1,6 @@
 using System;
 
-namespace NoteRefreshRate.Core
+namespace AdvancedSettings.Core
 {
     // Pure, per-side visual clock latch for throttling moving playfield note positions
     // independently for 1P and 2P without affecting input judgment or audio timing.

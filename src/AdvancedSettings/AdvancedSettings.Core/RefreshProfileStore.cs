@@ -4,7 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 
-namespace NoteRefreshRate.Core
+namespace AdvancedSettings.Core
 {
     // File-backed per-UserID store for persisted note refresh rate preferences.
     // Stores targetHz (0.0 = Native) so upgrading a monitor (e.g. 120 Hz -> 480 Hz)
@@ -81,7 +81,7 @@ namespace NoteRefreshRate.Core
             keys.Sort();
 
             var sb = new StringBuilder();
-            sb.AppendLine("# NoteRefreshRate per-player persisted preferences (UserID=TargetHz; Native is omitted)");
+            sb.AppendLine("# AdvancedSettings Note Refresh Rate per-player preferences (UserID=TargetHz; Native is omitted)");
             for (int i = 0; i < keys.Count; i++)
             {
                 ulong uid = keys[i];
